@@ -320,7 +320,7 @@ type ParentStep = (call: number, last: string, prompt: string) => AssistantMessa
 
 /** An in-process session whose parent model answers each call with `parent`. */
 async function sdkSession(t: TestContext, options: {
-  workerDelayMs: number; mode?: "rpc" | "tui"; parent: ParentStep;
+  workerDelayMs: number; mode?: "rpc" | "tui"; parent: ParentStep; truncateAt?: number;
 }) {
   const cwd = await mkdtemp(join(tmpdir(), "braid-drain-sdk-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -352,9 +352,10 @@ async function sdkSession(t: TestContext, options: {
             message.content = [{ type: "text", text: "Step failed." }];
           }
           if (message.content.some(part => part.type === "toolCall")) message.stopReason = "toolUse";
+          else if (parentCalls === options.truncateAt) message.stopReason = "length";
         }
         stream.push({ type: "start", partial: message });
-        stream.push({ type: "done", reason: message.stopReason as "stop" | "toolUse", message });
+        stream.push({ type: "done", reason: message.stopReason as "stop" | "toolUse" | "length", message });
         stream.end();
       })();
       return stream;
@@ -484,6 +485,42 @@ test("RPC sessions settle when only paused work remains, without cancelling it",
   assert.deepEqual(sdk.failures, []);
   assert.equal(sdk.parentCalls(), 3);
   assert.equal(sdk.settled(), 1);
+  assert.equal(sdk.reminders("braid-completed"), 0);
+});
+
+test("RPC hosts can hold paused work across a steered message until abort", { timeout: 15_000 }, async (t) => {
+  let guidance = "";
+  const sdk = await sdkSession(t, {
+    workerDelayMs: 50,
+    mode: "rpc",
+    truncateAt: 4, // A truncated final response must still have an abortable wait.
+    parent: (call, last, prompt) => {
+      if (call === 1) {
+        guidance = prompt;
+        return launch(paused);
+      }
+      if (call === 2) return say("Waiting.");
+      if (call === 3) {
+        assert.match(last, /node "a" execution .* finished with status completed.*paused/s);
+        return say("Waiting for review.");
+      }
+      assert.match(last, /Keep it paused/);
+      return say("Still paused.");
+    },
+  });
+  sdk.session.extensionRunner.setFlagValue("braid-paused", "hold");
+  const run = sdk.session.prompt("Run a Braid job that pauses.");
+  await until(() => sdk.parentCalls() >= 3 || sdk.settled() > 0);
+  assert.equal(sdk.settled(), 0);
+  await sdk.session.steer("Keep it paused.");
+  await until(() => sdk.parentCalls() >= 4);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(sdk.settled(), 0);
+  await sdk.session.abort();
+  await run;
+  assert.match(guidance, /Paused work keeps this run open/);
+  assert.deepEqual(sdk.failures, []);
+  assert.deepEqual(sdk.settles, [true]);
   assert.equal(sdk.reminders("braid-completed"), 0);
 });
 
