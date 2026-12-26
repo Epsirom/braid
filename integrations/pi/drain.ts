@@ -19,10 +19,14 @@ export const isSingleShot = (ctx: Pick<ExtensionContext, "mode">) => ctx.mode ==
  */
 export const holdsSettlement = (ctx: Pick<ExtensionContext, "mode">) => ctx.mode !== "tui";
 
-export const BRAID_HOLD_GUIDANCE =
+const holdPaused = (pi: ExtensionAPI): boolean => pi.getFlag("braid-paused") === "hold";
+
+export const rpcGuidance = (pi: ExtensionAPI): string =>
   "This run stays open while Braid jobs are running, so submit, end your turn, and continue from the reminder as usual. " +
   "Messages from the user can arrive before then: answer them and end your turn again; the jobs keep running. " +
-  "Paused executions, including results held by a node's replan request, reruns waiting at a node's maxRuns, and paused jobs do not keep the run open: when only paused work remains, the run ends and that work waits for the user's next message.";
+  (holdPaused(pi)
+    ? "Paused work keeps this run open. Resume or cancel it when appropriate, or end your turn to wait for user input."
+    : "Paused executions, including results held by a node's replan request, reruns waiting at a node's maxRuns, and paused jobs do not keep the run open: when only paused work remains, the run ends and that work waits for the user's next message.");
 
 export const BRAID_DRAIN_GUIDANCE =
   "This is a single-shot run. It stays open until every Braid job finishes and its reminder is delivered, so submit, end your turn, and continue from the reminder as usual. " +
@@ -64,11 +68,16 @@ const stalledReminder = (jobs: OutstandingJob[]) =>
 
 /**
  * Keeps runs without a terminal UI open until every Braid job reaches a
- * terminal status, or in RPC and SDK sessions until only paused work remains.
+ * terminal status, or by default in RPC sessions until only paused work remains.
  * Reminders are steered into the run as in interactive mode, so the parent
  * keeps the async model: it ends its turn and the reminder resumes it.
  */
 export function registerDrain(pi: ExtensionAPI, jobs: BraidJobs, hasPendingReminders: () => boolean): void {
+  pi.registerFlag("braid-paused", {
+    description: "RPC behavior when only paused work remains: settle (default) or hold until input or abort",
+    type: "string",
+    default: "settle",
+  });
   pi.registerFlag("braid-timeout", {
     description: "Wall-clock budget for Braid jobs in print/JSON mode, from the first prompt (e.g. 90000, 90s, 30m, 2h); on expiry, outstanding Braid jobs are cancelled and the exit code is set to 1",
     type: "string",
@@ -177,19 +186,23 @@ export function registerDrain(pi: ExtensionAPI, jobs: BraidJobs, hasPendingRemin
   // did not end normally, then reports stalls and the outcome.
   pi.on("turn_end", async (event, ctx) => {
     if (!holdsSettlement(ctx) || event.toolResults.length) return;
-    if (event.message.role !== "assistant" || event.message.stopReason !== "stop") return;
+    if (event.message.role !== "assistant") return;
+    // A truncated response can settle too. Only this hook has a live abort signal.
+    const hold = ctx.mode === "rpc" && holdPaused(pi);
+    if (event.message.stopReason !== "stop" && !(hold && event.message.stopReason === "length")) return;
     const signal = ctx.signal;
     while (!closed && !timedOut && !signal?.aborted) {
       // A queued reminder or host message continues this run in its next turn,
       // and the wait resumes when that turn ends.
       if (hasPendingReminders() || ctx.hasPendingMessages()) return;
-      if (jobs.outstanding().every(job => job.stalled)) return;
+      const outstanding = jobs.outstanding();
+      if (!outstanding.length || (!hold && outstanding.every(job => job.stalled))) return;
       await nextChange(signal);
     }
   });
 
   pi.on("agent_before_settle", async (event: AgentBeforeSettleEvent, ctx): Promise<BoundaryResult | undefined> => {
-    if (!holdsSettlement(ctx)) return;
+    if (closed || !holdsSettlement(ctx)) return;
     const singleShot = isSingleShot(ctx);
     while (!closed) {
       // A queued reminder or host message continues this run, and the hold resumes

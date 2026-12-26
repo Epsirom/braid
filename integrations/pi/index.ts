@@ -14,7 +14,7 @@ import { assertCoreVersion } from "./core-version.js";
 import { BraidJobs, type ControlNotice, type JobOptions, type JobSnapshot } from "./jobs.js";
 import { registerBraidCommand, registerBraidWidget } from "./command.js";
 import { registerReviewCommand } from "./review.js";
-import { BRAID_DRAIN_GUIDANCE, BRAID_FINISH_GUIDANCE, BRAID_HOLD_GUIDANCE, holdsSettlement, isSingleShot, registerDrain } from "./drain.js";
+import { BRAID_DRAIN_GUIDANCE, BRAID_FINISH_GUIDANCE, rpcGuidance, holdsSettlement, isSingleShot, registerDrain } from "./drain.js";
 import { renderGraphCall, renderGraphResult, renderNodeResult } from "./display.js";
 import { type ActivitySeen, focusedRead, formatCancelExecutions, formatHold, formatJobList, formatJobStatus, formatNodeStatus, formatPause, formatPausePending, formatReceipt, formatReplanRequest, formatResume, formatTimeoutPause, formatUnchanged, formatUpdate, formatWaiting, statusFingerprint, UNCHANGED_WAIT_MS, untilChanged } from "./status-text.js";
 
@@ -635,7 +635,7 @@ export default function braidExtension(pi: ExtensionAPI) {
     }
   });
   pi.on("agent_settled", (_event, ctx) => {
-    if (ctx.isIdle() && !ctx.hasPendingMessages()) {
+    if (pending.size && ctx.isIdle() && !ctx.hasPendingMessages()) {
       for (const message of pending.values()) remind(message);
     }
   });
@@ -658,7 +658,7 @@ export default function braidExtension(pi: ExtensionAPI) {
   });
   pi.on("before_agent_start", (event, ctx) => {
     return {
-      systemPrompt: `${event.systemPrompt}\n\n## Braid execution policy\n${BRAID_USAGE_GUIDANCE}\n${BRAID_ASYNC_GUIDANCE}${isSingleShot(ctx) ? `\n${BRAID_DRAIN_GUIDANCE}\n${BRAID_FINISH_GUIDANCE}` : holdsSettlement(ctx) ? `\n${BRAID_HOLD_GUIDANCE}` : ""}\n\nFor the current user request, make this delegation choice before using read, grep, find, edit, write, or bash. Completion reminders refer to existing jobs: retrieve their results instead of submitting the same graph again.`,
+      systemPrompt: `${event.systemPrompt}\n\n## Braid execution policy\n${BRAID_USAGE_GUIDANCE}\n${BRAID_ASYNC_GUIDANCE}${isSingleShot(ctx) ? `\n${BRAID_DRAIN_GUIDANCE}\n${BRAID_FINISH_GUIDANCE}` : holdsSettlement(ctx) ? `\n${rpcGuidance(pi)}` : ""}\n\nFor the current user request, make this delegation choice before using read, grep, find, edit, write, or bash. Completion reminders refer to existing jobs: retrieve their results instead of submitting the same graph again.`,
     };
   });
 }

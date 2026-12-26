@@ -32,7 +32,13 @@ function extension(onSend?: (message: Parameters<ExtensionAPI["sendMessage"]>[0]
     registerTool: (tool: { name: string }) => tools.set(tool.name, tool),
     registerCommand: (name: string, command: never) =>
       commands.set(name, command),
-    on: (event: string, handler: Handler) => handlers.set(event, handler),
+    on: (event: string, handler: Handler) => {
+      // Both the drain and the extension register shutdown callbacks.
+      const previous = handlers.get(event);
+      handlers.set(event, previous && event === "session_shutdown"
+        ? (e, ctx) => { previous(e, ctx); return handler(e, ctx); }
+        : handler);
+    },
     sendMessage: (
       message: Parameters<ExtensionAPI["sendMessage"]>[0],
       options: Parameters<ExtensionAPI["sendMessage"]>[1],
@@ -46,11 +52,29 @@ function extension(onSend?: (message: Parameters<ExtensionAPI["sendMessage"]>[0]
   return { tools, commands, handlers, flags, flagValues, reminder, messages, reminders: () => reminders };
 }
 
+test("settlement after RPC shutdown does not read the disposed context", async () => {
+  const { handlers } = extension();
+  handlers.get("session_shutdown")!({} as never, {} as ExtensionContext);
+  const stale = new Proxy({} as ExtensionContext, { get: () => assert.fail("stale context") });
+  await handlers.get("agent_before_settle")!({} as never, stale);
+  handlers.get("agent_settled")!({} as never, stale);
+});
+
+test("RPC keeps the default guidance for an unknown paused-work policy", () => {
+  const fake = extension();
+  fake.flagValues.set("braid-paused", "wait");
+  const prompt = fake.handlers.get("before_agent_start")!(
+    { systemPrompt: "base" } as never, { mode: "rpc" } as ExtensionContext,
+  ) as { systemPrompt: string };
+  assert.match(prompt.systemPrompt, /paused jobs do not keep the run open/);
+});
+
 test("extension registers background tools, a panel command, and guidance to wait for reminders", async () => {
   const fake = extension();
   assert.equal(fake.flags.has("braid-blocking"), false);
   assert.match(fake.flags.get("braid-timeout")!.description!, /^Wall-clock budget for Braid jobs/);
   assert.equal(fake.flags.has("braid-ci-timeout"), false);
+  assert.equal(fake.flagValues.get("braid-paused"), "settle");
   assert.deepEqual(
     [...fake.tools.keys()],
     ["braid_finish", "braid", "braid_status", "braid_cancel", "braid_update", "braid_resume", "braid_pause"],

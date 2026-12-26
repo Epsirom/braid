@@ -138,9 +138,18 @@ long tool call. `abort` ends the wait at once: the run settles with
 never cancels them. If Pi keeps running, their reminders start new runs; if the
 host ends Pi, they are lost. To cancel jobs, steer the parent to cancel them.
 
-Paused work does not keep the run open. When only paused executions, held
-results, reruns at `maxRuns`, or paused jobs remain, the run settles and that
-work waits for the next message. It is lost if the host ends Pi at that point.
+By default (`--braid-paused=settle`), the run settles when only paused or
+suspended executions, held results, reruns at `maxRuns`, or paused jobs
+remain. That work is lost if the host ends Pi at that point.
+
+If your host closes Pi on `agent_settled`, use `--braid-paused=hold` in RPC
+mode. For an SDK session bound to RPC, set
+`session.extensionRunner.setFlagValue("braid-paused", "hold")` before the
+first prompt. The run can then wait indefinitely for input. Send a message
+with `steer` to have the parent resume or cancel the paused work. A message
+that leaves work paused returns the run to waiting. Use `abort` to end the
+wait. This keeps the process alive during the hold, but does not persist
+jobs across restarts.
 
 Only interactive Pi settles while jobs run; there, each reminder starts a new
 run.
